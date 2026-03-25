@@ -29,8 +29,12 @@ Usage:
     Direct run this script in the newly set conda env.
 """
 
-from mmseg.apis import inference_segmentor, init_segmentor
 import os
+import sys
+import types
+import warnings
+import collections.abc
+from pathlib import Path
 import imageio
 import numpy as np
 from glob import glob
@@ -58,6 +62,45 @@ dataset_classes_in_sematic = {
 }
 
 
+def _digit_version(version_str):
+    digits = []
+    for part in version_str.split('.'):
+        if part.isdigit():
+            digits.append(int(part))
+        elif 'rc' in part:
+            major, rc = part.split('rc')
+            digits.append(int(major) - 1)
+            digits.append(int(rc))
+    return digits
+
+
+def _import_segformer_apis(segformer_path: str):
+    segformer_root = Path(segformer_path).resolve()
+    if str(segformer_root) not in sys.path:
+        sys.path.insert(0, str(segformer_root))
+
+    # timm==0.3.2 expects the legacy torch._six helpers, removed in modern torch.
+    if "torch._six" not in sys.modules:
+        torch_six = types.ModuleType("torch._six")
+        torch_six.container_abcs = collections.abc
+        torch_six.string_classes = (str, bytes)
+        torch_six.int_classes = (int,)
+        sys.modules["torch._six"] = torch_six
+
+    import mmcv
+
+    if _digit_version(mmcv.__version__) > _digit_version("1.3.0"):
+        warnings.warn(
+            f"MMCV=={mmcv.__version__} is newer than the original SegFormer pin. "
+            "Proceeding by relaxing the mmseg version gate for inference."
+        )
+        mmcv.__version__ = "1.3.0"
+
+    from mmseg.apis import inference_segmentor, init_segmentor
+
+    return inference_segmentor, init_segmentor
+
+
 
 if __name__ == "__main__":
     parser = ArgumentParser()
@@ -72,10 +115,11 @@ if __name__ == "__main__":
     parser.add_argument('--no_compress', action='store_true')
     parser.add_argument('--rgb_dirname', type=str, default="images")
     parser.add_argument('--mask_dirname', type=str, default="fine_dynamic_masks")
-    parser.add_argument('--segformer_path', type=str, default='/home/guojianfei/ai_ws/SegFormer')
+    default_segformer_path = Path(__file__).resolve().parents[2] / "third_party" / "SegFormer"
+    parser.add_argument('--segformer_path', type=str, default=str(default_segformer_path))
     parser.add_argument('--config', type=str, default=None)
     parser.add_argument('--checkpoint', type=str, default=None)
-    parser.add_argument('--device', default='cuda:0')
+    parser.add_argument('--device', default='cpu')
     parser.add_argument('--palette', default='cityscapes')
 
     args = parser.parse_args()
@@ -83,7 +127,21 @@ if __name__ == "__main__":
     if args.config is None:
         args.config = os.path.join(args.segformer_path, 'local_configs', 'segformer', 'B5', 'segformer.b5.1024x1024.city.160k.py')
     if args.checkpoint is None:
-        args.checkpoint = os.path.join(args.segformer_path, 'pretrained', 'segformer.b5.1024x1024.city.160k.pth')
+        checkpoint_candidates = [
+            Path(args.segformer_path) / 'pretrained' / 'segformer.b5.1024x1024.city.160k.pth',
+            Path(args.segformer_path) / 'segformer.b5.1024x1024.city.160k.pth',
+        ]
+        for checkpoint_path in checkpoint_candidates:
+            if checkpoint_path.is_file():
+                args.checkpoint = str(checkpoint_path)
+                break
+        else:
+            raise FileNotFoundError(
+                f"Could not find SegFormer checkpoint under {args.segformer_path}. "
+                "Checked: " + ", ".join(str(path) for path in checkpoint_candidates)
+            )
+
+    inference_segmentor, init_segmentor = _import_segformer_apis(args.segformer_path)
 
     if args.scene_ids is not None:
         scene_ids_list = args.scene_ids

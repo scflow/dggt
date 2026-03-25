@@ -1,0 +1,9 @@
+build
+*.egg-info
+.gitignore
+__pycache__/
+*.pyc
+data/navsim/process/
+third_party/SegFormer/build/
+third_party/SegFormer/*.egg-info/
+third_party/SegFormer/*.pth
